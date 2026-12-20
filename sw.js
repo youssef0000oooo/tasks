@@ -1,6 +1,6 @@
 // Offline support. The whole app is cached so it opens with no internet.
 // Bump the version number when you update the app so phones fetch the new files.
-const C = 'tasks-phone-v1';
+const C = 'tasks-phone-v2';
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(C).then(c => c.addAll(['./', './index.html', './manifest.webmanifest', './icon-192.png'])));
   self.skipWaiting();

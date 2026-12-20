@@ -373,7 +373,7 @@ const PROVS={
  claude:{name:'Claude (Anthropic)',model:'claude-haiku-5-5',note:'Get a key at console.anthropic.com. Costs a small amount per message – set a spend limit there.'},
  groq:{name:'Groq (free tier)',base:'https://api.groq.com/openai/v1',model:'llama-3.3-70b-versatile',note:'Free key at console.groq.com.'},
  openrouter:{name:'OpenRouter (has free models)',base:'https://openrouter.ai/api/v1',model:'meta-llama/llama-3.3-70b-instruct:free',note:'Key at openrouter.ai. Models ending in :free cost nothing.'},
- gemini:{name:'Google Gemini (free tier)',base:'https://generativelanguage.googleapis.com/v1beta/openai',model:'gemini-2.5-flash',note:'Free key at aistudio.google.com.'},
+ gemini:{name:'Google Gemini (free tier)',base:'https://generativelanguage.googleapis.com/v1beta/openai',model:'gemini-flash-latest',note:'Free key at aistudio.google.com. If you get an error 404, tap Find available models and pick one.'},
  nvidia:{name:'NVIDIA (free, needs a relay)',base:'https://integrate.api.nvidia.com/v1',model:'meta/llama-3.3-70b-instruct',note:'NVIDIA blocks calls from browsers. Put your relay address in the API address box (see NVIDIA-RELAY.md), or use Groq, OpenRouter or Gemini instead.'},
  openai:{name:'OpenAI',base:'https://api.openai.com/v1',model:'gpt-4o-mini',note:'Key at platform.openai.com.'},
  custom:{name:'Other (OpenAI-compatible)',base:'',model:'',note:'Any service with an OpenAI-style /chat/completions API that allows browser calls.'}
@@ -383,6 +383,31 @@ let oaMsgs=[],oaNoTools=false;
 const SILENT=['list_tasks','get_note','get_stats'];
 const toolLine=(name,inp,err,out)=>(err?'⚠ ':'✓ ')+name.replace('_',' ')+(inp&&inp.title?': '+inp.title:'')+(err?' – '+out.error:'');
 const corsMsg=base=>/nvidia\.com/.test(base)?"NVIDIA's servers block calls from a browser. Use a relay address (see NVIDIA-RELAY.md) or switch to Groq, OpenRouter or Gemini.":'Cannot reach the AI. Check your internet, the API address, or whether this provider allows calls from a browser.';
+// Different services report errors in different shapes (Gemini sends an array), so read them all.
+function errText(d,r){
+  const e=Array.isArray(d)?d[0]:d,x=e&&(e.error||e);
+  let m=x&&(typeof x==='string'?x:(x.message||x.detail||x.error_description));
+  if(m&&typeof m!=='string')m=JSON.stringify(m);
+  return m||('Error '+r.status+(r.statusText?' '+r.statusText:''));
+}
+async function findModels(prov,base,key){
+  const r=prov==='claude'
+    ?await fetch('https://api.anthropic.com/v1/models?limit=100',{headers:{'x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'}})
+    :await fetch(String(base).replace(/\/+$/,'')+'/models',{headers:{authorization:'Bearer '+key}});
+  const d=await r.json().catch(()=>({}));
+  if(!r.ok)throw new Error(errText(d,r));
+  return(d.data||d.models||[]).map(m=>String(m.id||m.name).replace(/^models\//,''));
+}
+async function findModelsUI(el){
+  const e=el.closest('form').elements,note=$('#provnote'),key=e.key.value.trim()||localStorage.aiKey;
+  if(!key){note.textContent='Paste your key first, then tap again.';return}
+  note.textContent='Looking…';
+  try{
+    const ids=await findModels(e.prov.value,e.base.value,key);
+    $('#mlist').innerHTML=ids.map(i=>`<option value="${esc(i)}">`).join('');
+    note.textContent=ids.length?'Available models (tap the Model box to pick one, or type it): '+ids.slice(0,15).join(', ')+(ids.length>15?' …':''):'The service returned no models.';
+  }catch(err){note.textContent='Could not list models: '+(err.message&&err.message!=='Failed to fetch'?err.message:'cannot reach the service (check the address and your internet)')}
+}
 async function runClaude(key,system){
   for(let i=0;i<10;i++){
     let r;try{r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
@@ -412,7 +437,7 @@ async function runOA(key,system){
     catch{chat.push({r:'e',text:corsMsg(base)});return false}
     const d=await r.json().catch(()=>({}));
     if(!r.ok){
-      let em=d.error&&(d.error.message||d.error)||d.message||d.detail||('Error '+r.status);if(typeof em!=='string')em=JSON.stringify(em);
+      let em=errText(d,r);if(r.status===404)em+=' (the model name or API address may be wrong: open Settings and tap Find available models)';
       if(tools&&(r.status===400||r.status===422||r.status===404)&&/tool|function/i.test(em)){oaNoTools=true;tools=false;chat.push({r:'t',text:'This model has no tool support, switching to simple mode.'});continue}
       chat.push({r:'e',text:(r.status===401||r.status===403?'The key was rejected: ':r.status===429?'Rate limit reached, wait a bit: ':'')+em});return false}
     const m=d.choices&&d.choices[0]&&d.choices[0].message;if(!m){chat.push({r:'e',text:'Empty reply from the AI.'});return false}
@@ -483,7 +508,7 @@ function aiHtml(){
   const form=`<form data-a="savekey" style="display:flex;flex-direction:column;gap:8px">
     <div><label class="sm">AI service</label><select name="prov" id="prov">${Object.entries(PROVS).map(([k,v])=>`<option value="${k}" ${k===prov?'selected':''}>${v.name}</option>`).join('')}</select></div>
     <div id="basebox" style="${prov==='claude'?'display:none':''}"><label class="sm">API address</label><input name="base" id="abase" value="${esc(base)}" placeholder="https://…/v1" autocomplete="off"></div>
-    <div><label class="sm">Model</label><input name="model" id="amodel" value="${esc(mdl)}" list="mlist" autocomplete="off"><datalist id="mlist">${AI_MODELS.map(m=>`<option value="${m[0]}">${m[1]}</option>`).join('')}</datalist></div>
+    <div><label class="sm">Model</label><input name="model" id="amodel" value="${esc(mdl)}" list="mlist" autocomplete="off"><datalist id="mlist">${AI_MODELS.map(m=>`<option value="${m[0]}">${m[1]}</option>`).join('')}</datalist><button type="button" data-a="findmodels" style="border:1px solid var(--l);margin-top:6px">🔍 Find available models</button></div>
     <div><label class="sm">API key (saved only on this phone)</label><input type="password" name="key" placeholder="${key?'Leave empty to keep the current key':'Paste your key'}" autocomplete="off" ${key?'':'required'}></div>
     <div class="sm" id="provnote">${esc(P.note||'')}</div>
     <div style="display:flex;gap:8px"><button style="background:var(--b);color:#fff;padding:10px;flex:1">Save</button>${key?'<button type="button" data-a="aicancel" style="border:1px solid var(--l)">Cancel</button>':''}</div></form>`;
@@ -571,6 +596,7 @@ document.addEventListener('click',e=>{
   else if(a==='applypaste'){const v=$('#paste').value.trim();if(!v)return;pasteReport=applyPaste(v)}
   else if(a==='exportj'){const b=new Blob([JSON.stringify({version:1,lists:S.lists,tasks:S.tasks,notes:S.notes})],{type:'application/json'});const u=URL.createObjectURL(b),x=document.createElement('a');x.href=u;x.download='tasks-backup-'+today()+'.json';document.body.appendChild(x);x.click();x.remove();setTimeout(()=>URL.revokeObjectURL(u),5000);return}
   else if(a==='clearchat'){chat=[];aiMsgs=[];oaMsgs=[];oaNoTools=false}
+  else if(a==='findmodels'){findModelsUI(el);return}
   else if(a==='aisettings'){aiEdit=true}
   else if(a==='aicancel'){aiEdit=false}
   else if(a==='clearkey'){if(!confirm('Remove the saved API key from this phone?'))return;delete localStorage.aiKey;chat=[];aiMsgs=[];oaMsgs=[];oaNoTools=false;aiEdit=false}
