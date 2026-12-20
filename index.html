@@ -69,7 +69,7 @@ input:focus,textarea:focus,select:focus{outline:2px solid var(--b);border-color:
 .cell.today .n{background:var(--b);color:#fff;border-radius:50%;width:24px;height:24px;display:inline-flex;align-items:center;justify-content:center}
 .cell.sel{outline:2px solid var(--b)}
 .bd{font-size:11px;border-radius:8px;padding:0 6px;width:fit-content}
-.bd.d{background:#e6f4ea;color:var(--ok)}.bd.o{background:#fef3e0;color:var(--warn)}
+.bd.d{background:#e6f4ea;color:var(--ok)}.bd.o{background:#fef3e0;color:var(--warn)}.bd.m{background:#fce8e6;color:var(--red)}
 .cwrap{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:24px}
 .panel{border:1px solid var(--l);border-radius:14px;padding:14px;align-self:start}
 #sheet{position:fixed;inset:0;background:#0006;display:flex;align-items:flex-end;justify-content:center;z-index:50}
@@ -211,22 +211,22 @@ function calHtml(){
   const tasks=T();
   const first=new Date(cal.y,cal.m,1).getDay(),dim=new Date(cal.y,cal.m+1,0).getDate();
   let cells='';for(let i=0;i<first;i++)cells+='<div class="cell blank"></div>';
-  let mo=0,md=0;
+  let mo=0,md=0,mm=0;const tdy=today();
   for(let d=1;d<=dim;d++){
-    const ds=cal.y+'-'+pad(cal.m+1)+'-'+pad(d),x={o:0,d:0};tasks.forEach(t=>{if(onDay(t,ds))isDone(t,ds)?x.d++:x.o++});mo+=x.o;md+=x.d;
+    const ds=cal.y+'-'+pad(cal.m+1)+'-'+pad(d),x={o:0,d:0,m:0};tasks.forEach(t=>{if(onDay(t,ds)){if(isDone(t,ds))x.d++;else if(ds<tdy)x.m++;else x.o++}});mo+=x.o;md+=x.d;mm+=x.m;
     cells+=`<div class="cell ${ds===today()?'today':''} ${ds===sel?'sel':''}" data-a="day" data-date="${ds}"><span class="n">${d}</span>
-     ${x&&x.d?`<span class="bd d">✓ ${x.d}</span>`:''}${x&&x.o?`<span class="bd o">○ ${x.o}</span>`:''}${S.notes[ds]&&S.notes[ds].text?'<span class="sm">📝</span>':''}</div>`;
+     ${x&&x.d?`<span class="bd d">✓ ${x.d}</span>`:''}${x&&x.o?`<span class="bd o">○ ${x.o}</span>`:''}${x&&x.m?`<span class="bd m">✕ ${x.m}</span>`:''}${S.notes[ds]&&S.notes[ds].text?'<span class="sm">📝</span>':''}</div>`;
   }
   const dayT=tasks.filter(t=>onDay(t,sel)).sort((a,b)=>(a.time||'99:99')<(b.time||'99:99')?-1:(a.time||'99:99')>(b.time||'99:99')?1:a.created-b.created);
   const od=dayT.filter(t=>!isDone(t,sel)),dd=dayT.filter(t=>isDone(t,sel));
   const title=new Date(cal.y,cal.m,1).toLocaleDateString(undefined,{month:'long',year:'numeric'});
   return `<div class="top"><button data-a="cal" data-n="-1">◀</button><h2 style="text-align:center">${title}</h2><button data-a="cal" data-n="1">▶</button><button data-a="cal" data-n="0" style="border:1px solid var(--l)">Today</button></div>
   <div class="cwrap"><div><div class="cal">${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(w=>`<div class="w">${w}</div>`).join('')}${cells}</div>
-   <p class="sm">This month: <b style="color:var(--ok)">✓ ${md} completed</b> · <b style="color:var(--warn)">○ ${mo} not completed</b></p></div>
+   <p class="sm">This month: <b style="color:var(--ok)">✓ ${md} completed</b> · <b style="color:var(--warn)">○ ${mo} not completed</b> · <b style="color:var(--red)">✕ ${mm} missed</b></p></div>
   <div class="panel"><h3 style="margin:0 0 4px">${fmt(sel,{weekday:'long',month:'long',day:'numeric'})}</h3>
-   <div class="sm" style="margin-bottom:8px">${dd.length} completed · ${od.length} not completed</div>
+   <div class="sm" style="margin-bottom:8px">${dd.length} completed · ${sel<tdy?`<b style="color:var(--red)">${od.length} missed</b>`:`${od.length} not completed`}</div>
    ${addForm('addday',sel,'addday')}
-   ${od.length?'<div class="sm"><b>Not completed</b></div>'+od.map(t=>rowHtml(t,true,sel)).join(''):''}
+   ${od.length?(sel<tdy?'<div class="sm"><b style="color:var(--red)">Missed</b></div>':'<div class="sm"><b>Not completed</b></div>')+od.map(t=>rowHtml(t,true,sel)).join(''):''}
    ${dd.length?'<div class="sm" style="margin-top:8px"><b>Completed</b></div>'+dd.map(t=>rowHtml(t,true,sel)).join(''):''}
    ${!dayT.length?'<div class="empty">No tasks on this day</div>':''}
    <div style="margin-top:14px"><label class="sm"><b>📝 Note for this day</b></label><textarea id="note" data-date="${sel}" rows="5" placeholder="Write anything about this day…">${esc((S.notes[sel]||{}).text||'')}</textarea></div></div></div>`;
@@ -242,17 +242,18 @@ function smoothPath(p,top,bot){
 }
 function statsData(range){
   const td=today(),days=[];for(let i=range-1;i>=0;i--)days.push(addDays(td,-i));
-  const comp={},sched={};days.forEach(d=>{comp[d]=0;sched[d]=0});
-  const all={},per={};let schedDone=0,schedTotal=0,totalAll=0;
+  const comp={},sched={},miss={},dueDone={};days.forEach(d=>{comp[d]=0;sched[d]=0;miss[d]=0;dueDone[d]=0});
+  const all={},per={};let schedDone=0,schedTotal=0,totalAll=0,missed=0,openToday=0;
   T().forEach(t=>{
     const dates=t.repeat==='daily'?Object.keys(t.doneDates||{}):(t.done&&t.doneAt?[ymd(new Date(t.doneAt))]:[]);
     dates.forEach(d=>{all[d]=(all[d]||0)+1;totalAll++;if(d in comp){comp[d]++;per[t.id]=(per[t.id]||0)+1}});
-    days.forEach(d=>{if(onDay(t,d)&&d<=td){sched[d]++;schedTotal++;if(isDone(t,d))schedDone++}});
+    days.forEach(d=>{if(onDay(t,d)&&d<=td){sched[d]++;schedTotal++;
+      if(isDone(t,d)){schedDone++;dueDone[d]++}else if(d<td){miss[d]++;missed++}else openToday++}});
   });
   let streak=0,d=td;if(!all[d])d=addDays(d,-1);while(all[d]){streak++;d=addDays(d,-1)}
   const best=days.reduce((b,x)=>comp[x]>comp[b]?x:b,days[0]);
   const wk=[0,0,0,0,0,0,0];days.forEach(x=>wk[pd(x).getDay()]+=comp[x]);
-  return{days,comp,sched,per,schedDone,schedTotal,totalAll,streak,best,wk,inRange:days.reduce((s,x)=>s+comp[x],0)};
+  return{days,comp,sched,miss,dueDone,missed,openToday,per,schedDone,schedTotal,totalAll,streak,best,wk,inRange:days.reduce((s,x)=>s+comp[x],0)};
 }
 function lineChart(D){
   const W=640,H=230,pl=30,pr=10,pt=14,pb=26,n=D.days.length;
@@ -269,26 +270,40 @@ function lineChart(D){
    <path d="${area}" fill="#188038" opacity=".12"/><path d="${smoothPath(pc,top,bot)}" fill="none" stroke="#188038" stroke-width="3" stroke-linecap="round"/>${dots}</svg>
    <div class="lg"><span style="color:#188038">━ Completed</span><span style="color:#e37400">╌ Scheduled</span></div>`;
 }
+function stackChart(D){
+  const W=640,H=190,pl=30,pr=10,pt=10,pb=24,n=D.days.length,step=(W-pl-pr)/n,bw=Math.max(2,step*.7);
+  const max=Math.max(1,...D.days.map(d=>D.dueDone[d]+D.miss[d])),Y=v=>H-pb-(v/max)*(H-pt-pb);
+  let g='';[...new Set([0,Math.round(max/2),max])].forEach(v=>{g+=`<line x1="${pl}" x2="${W-pr}" y1="${Y(v)}" y2="${Y(v)}" stroke="#e8eaed"/><text x="${pl-6}" y="${Y(v)+4}" font-size="11" text-anchor="end" fill="#5f6368">${v}</text>`});
+  const bars=D.days.map((d,i)=>{const x=pl+i*step+(step-bw)/2,a=D.dueDone[d],m=D.miss[d];
+    return`<g><title>${fmt(d)}: ${a} done, ${m} missed</title>${a?`<rect x="${x}" y="${Y(a)}" width="${bw}" height="${Y(0)-Y(a)}" fill="#188038" rx="1.5"/>`:''}${m?`<rect x="${x}" y="${Y(a+m)}" width="${bw}" height="${Y(a)-Y(a+m)}" fill="#d93025" rx="1.5"/>`:''}</g>`}).join('');
+  const lab=[0,Math.floor((n-1)/2),n-1].map(i=>`<text x="${pl+i*step+step/2}" y="${H-6}" font-size="11" text-anchor="${i===0?'start':i===n-1?'end':'middle'}" fill="#5f6368">${fmt(D.days[i],{month:'short',day:'numeric'})}</text>`).join('');
+  return`<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">${g}${bars}${lab}</svg><div class="lg"><span style="color:#188038">■ Done by end of day</span><span style="color:#d93025">■ Missed</span></div>`;
+}
 function bars(rows,color){
   const m=Math.max(1,...rows.map(r=>r[1]));
   return rows.map(r=>`<div class="bar"><span class="l" title="${esc(r[0])}">${esc(r[0])}</span><i style="width:${Math.round(r[1]/m*100)}%;${color?'background:'+color:''}"></i><b>${r[1]}</b></div>`).join('');
 }
 function statsHtml(){
   const D=statsData(statRange),td=today();
-  const rate=D.schedTotal?Math.round(D.schedDone/D.schedTotal*100):0;
-  const C=2*Math.PI*40,dash=C*rate/100;
+  // A task counts as "missed" once its day has ended without it being completed. Today's open tasks are "still open".
+  const fin=D.schedDone+D.missed,rate=fin?Math.round(D.schedDone/fin*100):0;
+  const C=2*Math.PI*40,tot=D.schedDone+D.missed+D.openToday;let acc=0;
+  const arcs=tot?[[D.schedDone,'#188038'],[D.missed,'#d93025'],[D.openToday,'#bdc1c6']].map(([v,c])=>{
+    const len=C*v/tot,s=v?`<circle cx="50" cy="50" r="40" fill="none" stroke="${c}" stroke-width="14" stroke-dasharray="${len} ${C-len}" stroke-dashoffset="${-acc}" transform="rotate(-90 50 50)"/>`:'';acc+=len;return s}).join(''):'';
   const per=Object.entries(D.per).map(([id,c])=>[S.tasks[id],c]).filter(x=>x[0]).sort((a,b)=>b[1]-a[1]||lastDone(b[0])-lastDone(a[0])).slice(0,8).map(x=>[(x[0].repeat==='daily'?'🔁 ':'')+x[0].title,x[1]]);
   const wd=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map((n,i)=>[n,D.wk[i]]);
   return`<div class="top"><h2>📊 Statistics</h2><div class="btns">${[7,30,90].map(n=>`<button class="${statRange===n?'on':''}" data-a="range" data-n="${n}">${n} days</button>`).join('')}</div></div>
   <div class="kpis"><div class="kpi"><b>${D.inRange}</b><span>Completed (last ${statRange} days)</span></div>
-   <div class="kpi"><b>${rate}%</b><span>Of scheduled tasks done</span></div>
+   <div class="kpi"><b>${rate}%</b><span>Done by end of day</span></div>
+   <div class="kpi"><b style="color:var(--red)">${D.missed}</b><span>Missed (day ended, not done)</span></div>
    <div class="kpi"><b>${D.streak} 🔥</b><span>Day streak</span></div>
    <div class="kpi"><b>${D.comp[D.best]}</b><span>Best day${D.comp[D.best]?' · '+fmt(D.best,{month:'short',day:'numeric'}):''}</span></div>
    <div class="kpi"><b>${D.totalAll}</b><span>Completed all time</span></div></div>
   <div class="panel"><h3>Tasks completed per day</h3>${lineChart(D)}</div>
-  <div class="grid2"><div class="panel"><h3>Completed vs not completed</h3>
-    <div style="display:flex;align-items:center;gap:16px"><svg viewBox="0 0 100 100" width="130" height="130"><circle cx="50" cy="50" r="40" fill="none" stroke="#e37400" stroke-width="14" opacity=".85"/><circle cx="50" cy="50" r="40" fill="none" stroke="#188038" stroke-width="14" stroke-dasharray="${dash} ${C}" transform="rotate(-90 50 50)"/><text x="50" y="56" text-anchor="middle" font-size="20" font-weight="700">${rate}%</text></svg>
-    <div><div style="color:#188038"><b>${D.schedDone}</b> completed</div><div style="color:#e37400"><b>${D.schedTotal-D.schedDone}</b> not completed</div><div class="sm">of ${D.schedTotal} scheduled</div></div></div></div>
+  <div class="panel" style="margin-top:14px"><h3>Done vs missed each day</h3>${stackChart(D)}</div>
+  <div class="grid2"><div class="panel"><h3>Completed vs missed</h3>
+    <div style="display:flex;align-items:center;gap:16px"><svg viewBox="0 0 100 100" width="130" height="130"><circle cx="50" cy="50" r="40" fill="none" stroke="#f1f3f4" stroke-width="14"/>${arcs}<text x="50" y="56" text-anchor="middle" font-size="20" font-weight="700">${rate}%</text></svg>
+    <div><div style="color:#188038"><b>${D.schedDone}</b> completed</div><div style="color:#d93025"><b>${D.missed}</b> missed</div><div class="sm"><b>${D.openToday}</b> still open today</div><div class="sm" style="margin-top:4px">Missed = the day ended and it was not completed.</div></div></div></div>
    <div class="panel"><h3>Completed by weekday</h3>${bars(wd,'#1a73e8')}</div></div>
   <div class="panel"><h3>Completions per task</h3>${per.length?bars(per):'<div class="empty">Complete some tasks to see this</div>'}</div>`;
 }
