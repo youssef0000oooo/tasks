@@ -1,0 +1,10 @@
+{
+  "appId": "app.mytasks.phone",
+  "appName": "Tasks",
+  "webDir": "www",
+  "server": { "androidScheme": "https" },
+  "plugins": {
+    "CapacitorHttp": { "enabled": true },
+    "LocalNotifications": { "smallIcon": "ic_stat_tasks", "iconColor": "#1A73E8" }
+  }
+}

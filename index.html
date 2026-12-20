@@ -116,7 +116,7 @@ if(!S.lists.default)S.lists.default={id:'default',name:'My Tasks',created:0,upda
 const persist=()=>localStorage.tasksState=JSON.stringify(S);
 const T=()=>Object.values(S.tasks).filter(t=>!t.deleted);
 const L=()=>Object.values(S.lists).filter(l=>!l.deleted).sort((a,b)=>a.created-b.created);
-function touch(kind,o){o.updatedAt=Date.now();S[kind][o.id]=o;persist();schedSync()}
+function touch(kind,o){o.updatedAt=Date.now();S[kind][o.id]=o;persist();schedSync();schedRem()}
 /* ---------- local-only storage (no server) ---------- */
 const schedSync=()=>{},sync=()=>{};
 const setSync=()=>{const e=$('#sync');if(e)e.textContent='● Saved on this phone'};
@@ -128,6 +128,11 @@ const fget=id=>idbDo('readonly',s=>s.get(id));
 const fdel=id=>idbDo('readwrite',s=>s.delete(id));
 async function openFile(id,name){
   const blob=await fget(id);if(!blob){alert('This file is missing from this phone.');return}
+  if(NATIVE){
+    const b64=await new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(String(fr.result).split(',')[1]);fr.readAsDataURL(blob)});
+    try{await nativeShare(name,b64,name)}catch(e){alert('Could not open the file: '+e.message)}
+    return;
+  }
   const url=URL.createObjectURL(blob);
   const w=window.open(url,'_blank');
   if(!w){const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove()}
@@ -307,6 +312,80 @@ function statsHtml(){
    <div class="panel"><h3>Completed by weekday</h3>${bars(wd,'#1a73e8')}</div></div>
   <div class="panel"><h3>Completions per task</h3>${per.length?bars(per):'<div class="empty">Complete some tasks to see this</div>'}</div>`;
 }
+/* ---------- reminders (Android app: real notifications; website: only while the page is open) ---------- */
+const NATIVE=!!(window.Capacitor&&Capacitor.isNativePlatform&&Capacitor.isNativePlatform());
+const cap=n=>window.Capacitor&&Capacitor.Plugins&&Capacitor.Plugins[n];
+const remOn=()=>localStorage.remOn!=='0',remLead=()=>+localStorage.remLead||0;
+const nid=k=>{let h=7;for(const c of k)h=(h*31+c.charCodeAt(0))|0;return Math.abs(h)%2000000000+2};
+function upcomingReminders(){
+  const out=[],now=Date.now(),lead=remLead()*60000,td=today();
+  const add=(t,d)=>{const at=new Date(d+'T'+t.time+':00').getTime()-lead;
+    if(at>now)out.push({key:t.id+'|'+d,title:t.title,body:(lead?'In '+remLead()+' min · ':'')+tfmt(t.time)+(t.desc?' – '+t.desc.slice(0,80):''),at})};
+  for(const t of T()){
+    if(!t.time)continue;
+    if(t.repeat==='daily'){for(let i=0;i<14;i++){const d=addDays(td,i);if(onDay(t,d)&&!isDone(t,d))add(t,d)}}
+    else if(t.due&&!t.done)add(t,t.due);
+  }
+  return out.sort((a,b)=>a.at-b.at).slice(0,60);
+}
+let remT=null,webTimers=[];
+function schedRem(){clearTimeout(remT);remT=setTimeout(syncReminders,700)}
+async function ensurePerm(ask){
+  try{
+    if(NATIVE){
+      const LN=cap('LocalNotifications');let p=await LN.checkPermissions();
+      if(p.display!=='granted'&&ask)p=await LN.requestPermissions();
+      if(p.display!=='granted')return false;
+      if(ask&&LN.checkExactNotificationSetting){
+        const x=await LN.checkExactNotificationSetting();
+        if(x.exact_alarm==='denied'&&confirm('For reminders at the exact minute, Android needs the "Alarms & reminders" permission. Open that setting now?'))await LN.changeExactNotificationSetting();
+      }
+      return true;
+    }
+    if(!('Notification' in window))return false;
+    if(Notification.permission==='default'&&ask)await Notification.requestPermission();
+    return Notification.permission==='granted';
+  }catch{return false}
+}
+async function syncReminders(){
+  const list=remOn()?upcomingReminders():[];
+  if(NATIVE){
+    const LN=cap('LocalNotifications');if(!LN)return;
+    try{
+      const pend=await LN.getPending();
+      if(pend.notifications.length)await LN.cancel({notifications:pend.notifications.map(n=>({id:n.id}))});
+      if(!list.length||!(await ensurePerm(false)))return;
+      try{await LN.createChannel({id:'tasks',name:'Task reminders',importance:4,vibration:true,visibility:1})}catch{}
+      await LN.schedule({notifications:list.map(n=>({id:nid(n.key),title:n.title,body:n.body,channelId:'tasks',schedule:{at:new Date(n.at),allowWhileIdle:true}}))});
+    }catch(e){console.warn('reminders',e)}
+  }else{
+    webTimers.forEach(clearTimeout);webTimers=[];
+    if(!list.length||!('Notification' in window)||Notification.permission!=='granted')return;
+    list.filter(n=>n.at-Date.now()<12*3600e3).forEach(n=>webTimers.push(setTimeout(()=>showWeb(n.title,n.body,n.key),n.at-Date.now())));
+  }
+}
+function showWeb(title,body,tag){
+  const o={body,icon:'icon-192.png',tag};
+  if(navigator.serviceWorker)navigator.serviceWorker.ready.then(r=>r.showNotification(title,o)).catch(()=>new Notification(title,o));else new Notification(title,o);
+}
+async function testReminder(){
+  if(!(await ensurePerm(true)))return'Notifications are blocked. Allow them in the phone settings for this app.';
+  if(NATIVE){
+    const LN=cap('LocalNotifications');
+    try{await LN.createChannel({id:'tasks',name:'Task reminders',importance:4,vibration:true,visibility:1})}catch{}
+    await LN.schedule({notifications:[{id:1,title:'Test reminder ✓',body:'Reminders are working.',channelId:'tasks',schedule:{at:new Date(Date.now()+5000),allowWhileIdle:true}}]});
+    return'A test notification will appear in 5 seconds. Close the app to check it works in the background.';
+  }
+  setTimeout(()=>showWeb('Test reminder ✓','Reminders are working while this page is open.','test'),3000);
+  return'A test notification will appear in 3 seconds.';
+}
+async function nativeShare(name,b64,title){
+  const FS=cap('Filesystem'),SH=cap('Share');
+  const r=await FS.writeFile({path:name.replace(/[\\/:*?"<>|]/g,'_'),data:b64,directory:'CACHE'});
+  await SH.share({title,url:r.uri,dialogTitle:title});
+}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)schedRem()});
+
 /* ---------- AI + backup ---------- */
 let chat=[],aiMsgs=[],aiBusy=false,aiEdit=false,pasteReport='';
 const AI_MODELS=[['claude-haiku-5-5','Haiku 5.5 – cheapest'],['claude-sonnet-5-5','Sonnet 5.5 – balanced'],['claude-opus-5-5','Opus 5.5 – smartest']];
@@ -389,7 +468,7 @@ const PROVS={
  groq:{name:'Groq (free tier)',base:'https://api.groq.com/openai/v1',model:'llama-3.3-70b-versatile',note:'Free key at console.groq.com.'},
  openrouter:{name:'OpenRouter (has free models)',base:'https://openrouter.ai/api/v1',model:'meta-llama/llama-3.3-70b-instruct:free',note:'Key at openrouter.ai. Models ending in :free cost nothing.'},
  gemini:{name:'Google Gemini (free tier)',base:'https://generativelanguage.googleapis.com/v1beta/openai',model:'gemini-flash-latest',note:'Free key at aistudio.google.com. If you get an error 404, tap Find available models and pick one.'},
- nvidia:{name:'NVIDIA (free, needs a relay)',base:'https://integrate.api.nvidia.com/v1',model:'meta/llama-3.3-70b-instruct',note:'NVIDIA blocks calls from browsers. Put your relay address in the API address box (see NVIDIA-RELAY.md), or use Groq, OpenRouter or Gemini instead.'},
+ nvidia:{name:'NVIDIA (free, needs a relay)',base:'https://integrate.api.nvidia.com/v1',model:'meta/llama-3.3-70b-instruct',note:'Works directly in the Android app. In the website version NVIDIA blocks calls from browsers, so put a relay address in the API address box (see NVIDIA-RELAY.md) or use Groq, OpenRouter or Gemini.'},
  openai:{name:'OpenAI',base:'https://api.openai.com/v1',model:'gpt-4o-mini',note:'Key at platform.openai.com.'},
  custom:{name:'Other (OpenAI-compatible)',base:'',model:'',note:'Any service with an OpenAI-style /chat/completions API that allows browser calls.'}
 };
@@ -397,7 +476,7 @@ const oaTools=toolDefs.map(t=>({type:'function',function:{name:t.name,descriptio
 let oaMsgs=[],oaNoTools=false;
 const SILENT=['list_tasks','get_note','get_stats'];
 const toolLine=(name,inp,err,out)=>(err?'⚠ ':'✓ ')+name.replace('_',' ')+(inp&&inp.title?': '+inp.title:'')+(err?' – '+out.error:'');
-const corsMsg=base=>/nvidia\.com/.test(base)?"NVIDIA's servers block calls from a browser. Use a relay address (see NVIDIA-RELAY.md) or switch to Groq, OpenRouter or Gemini.":'Cannot reach the AI. Check your internet, the API address, or whether this provider allows calls from a browser.';
+const corsMsg=base=>/nvidia\.com/.test(base)&&!NATIVE?"NVIDIA's servers block calls from a browser. Use a relay address (see NVIDIA-RELAY.md) or switch to Groq, OpenRouter or Gemini.":'Cannot reach the AI. Check your internet, the API address, or whether this provider allows calls from a browser.';
 // Different services report errors in different shapes (Gemini sends an array), so read them all.
 function errText(d,r){
   const e=Array.isArray(d)?d[0]:d,x=e&&(e.error||e);
@@ -539,6 +618,11 @@ function aiHtml(){
    <textarea id="paste" rows="4" placeholder="Paste the AI's JSON reply here" style="margin-top:8px"></textarea>
    <button data-a="applypaste" style="background:var(--b);color:#fff;margin-top:8px">Apply changes</button>
    ${pasteReport?`<pre style="white-space:pre-wrap;font:13px/1.5 inherit;background:var(--s);padding:8px;border-radius:8px">${esc(pasteReport)}</pre>`:''}</div>
+  <div class="panel" style="margin-bottom:14px"><h3>🔔 Reminders</h3>
+   <div class="sm" style="margin-bottom:8px">${NATIVE?'A notification appears at the time of each task, even when the app is closed. Daily tasks remind you every day until you complete them.':'In the website, reminders only appear while this page is open. Install the Android app for full reminders.'}</div>
+   <label style="display:flex;gap:8px;align-items:center;margin:6px 0"><input type="checkbox" id="rem-on" style="width:auto" ${remOn()?'checked':''}> Remind me at each task's time</label>
+   <label style="display:flex;gap:8px;align-items:center;margin:6px 0">Remind me <select id="rem-lead" style="width:auto">${[[0,'at the time'],[5,'5 minutes before'],[10,'10 minutes before'],[30,'30 minutes before'],[60,'1 hour before']].map(o=>`<option value="${o[0]}" ${remLead()===o[0]?'selected':''}>${o[1]}</option>`).join('')}</select></label>
+   <button data-a="remtest" style="border:1px solid var(--l)">🔔 Send test notification</button> <span class="sm" id="remmsg"></span></div>
   <div class="panel"><h3>Backup</h3><div class="sm" style="margin-bottom:8px">Your data lives only on this phone. Save a backup file now and then (attached files are not included).</div>
    <div class="btns"><button data-a="exportj">⬇ Export backup</button><label class="btns" style="margin:0"><button type="button" onclick="document.getElementById('imp').click()">⬆ Import backup</button></label><input type="file" id="imp" accept=".json,application/json" class="hidden"></div></div>`;
 }
@@ -609,9 +693,10 @@ document.addEventListener('click',e=>{
   else if(a==='openfile'){e.preventDefault();openFile(el.dataset.fid,el.dataset.fname);return}
   else if(a==='copyai'){const txt=aiExportText();(navigator.clipboard?navigator.clipboard.writeText(txt):Promise.reject()).then(()=>{$('#copymsg').textContent='Copied! Now paste it into your AI chat.'}).catch(()=>{const ta=document.createElement('textarea');ta.value=txt;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');$('#copymsg').textContent='Copied! Now paste it into your AI chat.'}catch{$('#copymsg').textContent='Copy failed'}ta.remove()});return}
   else if(a==='applypaste'){const v=$('#paste').value.trim();if(!v)return;pasteReport=applyPaste(v)}
-  else if(a==='exportj'){const b=new Blob([JSON.stringify({version:1,lists:S.lists,tasks:S.tasks,notes:S.notes})],{type:'application/json'});const u=URL.createObjectURL(b),x=document.createElement('a');x.href=u;x.download='tasks-backup-'+today()+'.json';document.body.appendChild(x);x.click();x.remove();setTimeout(()=>URL.revokeObjectURL(u),5000);return}
+  else if(a==='exportj'){const data=JSON.stringify({version:1,lists:S.lists,tasks:S.tasks,notes:S.notes});if(NATIVE){nativeShare('tasks-backup-'+today()+'.json',btoa(unescape(encodeURIComponent(data))),'Tasks backup').catch(err=>alert('Export failed: '+err.message));return}const b=new Blob([data],{type:'application/json'});const u=URL.createObjectURL(b),x=document.createElement('a');x.href=u;x.download='tasks-backup-'+today()+'.json';document.body.appendChild(x);x.click();x.remove();setTimeout(()=>URL.revokeObjectURL(u),5000);return}
   else if(a==='clearchat'){chat=[];aiMsgs=[];oaMsgs=[];oaNoTools=false}
   else if(a==='findmodels'){findModelsUI(el);return}
+  else if(a==='remtest'){$('#remmsg').textContent='…';testReminder().then(m=>{const x=$('#remmsg');if(x)x.textContent=m});return}
   else if(a==='aisettings'){aiEdit=true}
   else if(a==='aicancel'){aiEdit=false}
   else if(a==='clearkey'){if(!confirm('Remove the saved API key from this phone?'))return;delete localStorage.aiKey;chat=[];aiMsgs=[];oaMsgs=[];oaNoTools=false;aiEdit=false}
@@ -646,6 +731,8 @@ document.addEventListener('input',e=>{
 });
 document.addEventListener('change',async e=>{
   const t=openId&&S.tasks[openId],id=e.target.id;
+  if(id==='rem-on'){localStorage.remOn=e.target.checked?'1':'0';if(e.target.checked)await ensurePerm(true);syncReminders();return}
+  if(id==='rem-lead'){localStorage.remLead=e.target.value;syncReminders();return}
   if(id==='prov'){const P=PROVS[e.target.value];$('#basebox').style.display=e.target.value==='claude'?'none':'';$('#abase').value=P.base||'';$('#amodel').value=P.model||'';$('#provnote').textContent=P.note||'';return}
   if(id==='imp'){
     const file=e.target.files[0];if(!file)return;
@@ -672,5 +759,6 @@ document.addEventListener('change',async e=>{
   }
 });
 render(true);
-if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
+if(NATIVE&&!localStorage.remAsked){localStorage.remAsked='1';ensurePerm(true).then(syncReminders)}else schedRem();
+if(!NATIVE&&'serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(()=>{});
 </script></body></html>
