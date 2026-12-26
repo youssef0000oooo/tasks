@@ -61,6 +61,8 @@ input:focus,textarea:focus,select:focus{outline:2px solid var(--b);border-color:
 .bar .l{width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.bar i{display:block;height:12px;border-radius:6px;background:var(--b);min-width:3px}
 .lg{font-size:12px;color:var(--g);display:flex;gap:14px;margin-top:4px}
 .btns button.on{background:#e8f0fe;color:var(--b);border-color:var(--b)}
+.prog{height:6px;background:var(--l);border-radius:3px;overflow:hidden;margin-top:5px}.prog i{display:block;height:100%;background:var(--ok)}
+.chip.lv{color:var(--b);border-color:var(--b)}.chk.on{background:var(--b);border-color:var(--b)}.item input.lvname{flex:1}.opts input.lvin{width:100%}
 /* calendar */
 .cal{display:grid;grid-template-columns:repeat(7,1fr);gap:4px}
 .cal .w{text-align:center;font-size:12px;color:var(--g);padding:4px}
@@ -108,6 +110,17 @@ const isDone=(t,d)=>t.repeat==='daily'?!!(t.doneDates&&t.doneDates[d]):!!t.done;
 const onDay=(t,d)=>t.repeat==='daily'?d>=startOf(t):t.due===d;
 const tfmt=s=>{if(!s)return'';const[h,m]=s.split(':').map(Number);return(h%12||12)+':'+pad(m)+(h<12?' AM':' PM')};
 const dkey=t=>(t.repeat==='daily'?(t.start||'9'):(t.due||'9'))+(t.time||'99:99');
+const hasLv=t=>Array.isArray(t.levels)&&t.levels.length>0;
+const lvDone=t=>hasLv(t)?t.levels.filter(l=>l.done).length:0;
+const lvBar=t=>`<div class="prog"><i style="width:${Math.round(lvDone(t)/t.levels.length*100)}%"></i></div>`;
+function parseLevels(s){
+  s=String(s||'').trim();
+  const names=!s||/^\d+$/.test(s)?Array.from({length:Math.min(50,Math.max(1,+s||3))},(_,i)=>'Level '+(i+1)):s.split(/[,،\n]/).map(x=>x.trim()).filter(Boolean).slice(0,50);
+  return names.map(name=>({name,done:false,doneAt:null}));
+}
+// a task with levels is done only when every level is done
+function syncLv(t){if(!hasLv(t))return;const all=t.levels.every(l=>l.done);if(!all){t.done=false;t.doneAt=null}else if(!t.done){t.done=true;t.doneAt=Date.now()}}
+function setLevels(t,n){t.levels.forEach((l,i)=>{const d=i<n;if(d!==!!l.done){l.done=d;l.doneAt=d?Date.now():null}});syncLv(t)}
 const lastDone=t=>t.repeat==='daily'?Math.max(0,...Object.values(t.doneDates||{})):(t.doneAt||0);
 
 /* ---------- state + sync ---------- */
@@ -181,12 +194,13 @@ function rowHtml(t,showList,d){
   if(t.repeat==='daily')m.push('<span class="chip g">🔁 Every day</span>');
   else if(t.due)m.push(`<span class="chip ${!done&&t.due<today()?'over':''}">${fmtDue(t.due)}</span>`);
   if(t.time)m.push(`<span class="chip">⏰ ${tfmt(t.time)}</span>`);
+  if(hasLv(t)){const nx=t.levels.find(l=>!l.done);m.push(`<span class="chip lv">Level ${lvDone(t)}/${t.levels.length}${nx?' · next: '+esc(nx.name):''}</span>`)}
   if(showList&&S.lists[t.list])m.push(`<span class="chip g">${esc(S.lists[t.list].name)}</span>`);
   if(t.postponed&&t.postponed.length)m.push(`<span class="chip p">⏭ postponed ×${t.postponed.length}</span>`);
   if(t.desc)m.push('≡');if(t.links&&t.links.length)m.push('🔗 '+t.links.length);if(t.files&&t.files.length)m.push('📎 '+t.files.length);
   return `<div class="row ${done?'done':''} ${t.parent?'sub':''}" data-id="${t.id}">
    <button class="chk" data-a="toggle" data-d="${d}" aria-label="Complete">${done?'✓':''}</button>
-   <div class="rt" data-a="open"><div class="tt">${esc(t.title)}</div>${m.length?`<div class="meta">${m.join(' ')}</div>`:''}</div>
+   <div class="rt" data-a="open"><div class="tt">${esc(t.title)}</div>${m.length?`<div class="meta">${m.join(' ')}</div>`:''}${hasLv(t)?lvBar(t):''}</div>
    ${done||t.repeat==='daily'?'':'<button data-a="postpone" title="Postpone">⏭</button>'}
    <button class="star ${t.starred?'on':''}" data-a="star">${t.starred?'★':'☆'}</button></div>`;
 }
@@ -198,7 +212,7 @@ function renderSide(){
   $('#tabs').innerHTML=`<button class="${view==='tasks'?'on':''}" data-a="view" data-v="tasks">✓<br>Tasks</button><button class="${view==='cal'?'on':''}" data-a="view" data-v="cal">📅<br>Calendar</button><button class="${view==='stats'?'on':''}" data-a="view" data-v="stats">📊<br>Stats</button><button class="${view==='ai'?'on':''}" data-a="view" data-v="ai">✨<br>AI</button>`;
 }
 const addForm=(a,date,inId)=>`<form class="add2" data-a="${a}"><div class="add"><input id="${inId}" name="title" placeholder="＋ Add a task" autocomplete="off"><button style="background:var(--b);color:#fff">Add</button></div>
-<div class="opts"><label>📅 <input type="date" name="date" value="${date||''}"></label><label>⏰ <input type="time" name="time"></label><label>🔁 <select name="rep"><option value="none">One day only</option><option value="daily">Every day</option></select></label></div></form>`;
+<div class="opts"><label>📅 <input type="date" name="date" value="${date||''}"></label><label>⏰ <input type="time" name="time"></label><label>🔁 <select name="rep"><option value="none">One day only</option><option value="daily">Every day</option><option value="levels">Levels (steps)</option></select></label><input class="lvin" name="levels" placeholder="How many levels (e.g. 5) or names: read, practice, test" style="display:none" autocomplete="off"></div></form>`;
 function tasksHtml(){
   const l=S.lists[listId];
   const all=T().filter(t=>t.list===listId);
@@ -395,7 +409,7 @@ const normUrl=u=>/^[a-z]+:\/\//i.test(u)?u:'https://'+u;
 const tv=(t,d)=>({id:t.id,title:t.title,description:t.desc||undefined,list:(S.lists[t.list]||{}).name,
   date:t.repeat==='daily'?undefined:t.due||undefined,time:t.time||undefined,repeat:t.repeat==='daily'?'daily':undefined,
   starts:t.repeat==='daily'?t.start:undefined,done:isDone(t,d),links:(t.links||[]).length?t.links.map(l=>l.url):undefined,
-  postponed_times:(t.postponed||[]).length||undefined,subtask_of:t.parent||undefined,starred:t.starred||undefined});
+  postponed_times:(t.postponed||[]).length||undefined,levels:hasLv(t)?{done:lvDone(t),total:t.levels.length,names:t.levels.map(l=>l.name)}:undefined,subtask_of:t.parent||undefined,starred:t.starred||undefined});
 function ensureList(name){
   if(!name)return'default';
   const f=L().find(l=>l.name.toLowerCase()===String(name).toLowerCase());if(f)return f.id;
@@ -418,6 +432,7 @@ function runOp(a){
     if(a.repeat==='daily'){x.repeat='daily';x.start=a.date||td;x.due=null}else if(a.date)x.due=a.date;
     if(a.time)x.time=a.time;if(a.description)x.desc=String(a.description);if(a.starred)x.starred=true;
     if(a.links)x.links=[].concat(a.links).map(u=>({url:normUrl(String(u))}));
+    if(a.levels){x.levels=parseLevels(Array.isArray(a.levels)?a.levels.join(','):a.levels);if(x.repeat==='daily'){x.repeat='none';x.due=x.start;delete x.start}}
     const t=addTask(String(a.title),x);return{ok:true,id:t.id,title:t.title};
   }
   if(op==='update'){
@@ -434,6 +449,7 @@ function runOp(a){
   }
   if(op==='complete'){
     const t=gt(a.id),d=a.date||td,done=a.done!==false;
+    if(hasLv(t)){const n=lvDone(t);setLevels(t,a.level!=null?Math.max(0,Math.min(t.levels.length,+a.level)):done?n+1:n-1);touch('tasks',t);return{ok:true,id:t.id,levels_done:lvDone(t),levels_total:t.levels.length,done:t.done}}
     if(t.repeat==='daily'){t.doneDates=t.doneDates||{};if(done)t.doneDates[d]=Date.now();else delete t.doneDates[d]}
     else{t.done=done;t.doneAt=done?Date.now():null}
     touch('tasks',t);return{ok:true,id:t.id,done};
@@ -451,9 +467,9 @@ function runOp(a){
 }
 const TOOLS=[
  ['list_tasks','List tasks. By default all not-done tasks. Use from/to (YYYY-MM-DD) to limit by date, date for one day, include_done to also see finished ones.',{from:'s',to:'s',date:'s',include_done:'b'},'list'],
- ['add_task','Create a task. date YYYY-MM-DD, time HH:MM 24h, repeat "daily" for every day, list = list name (created if missing).',{title:'s',description:'s',date:'s',time:'s',repeat:'s',list:'s',starred:'b',links:'a'},'add',['title']],
+ ['add_task','Create a task. date YYYY-MM-DD, time HH:MM 24h, repeat "daily" for every day, levels = array of step names for a task finished level by level, list = list name (created if missing).',{levels:'a',title:'s',description:'s',date:'s',time:'s',repeat:'s',list:'s',starred:'b',links:'a'},'add',['title']],
  ['update_task','Change fields of a task by id. Use date "" to clear the date, time "" to clear the time, repeat "daily" or "none", add_link to attach a link.',{id:'s',title:'s',description:'s',date:'s',time:'s',repeat:'s',list:'s',starred:'b',add_link:'s'},'update',['id']],
- ['complete_task','Mark a task done (or not done with done=false). For daily tasks pass the date being completed (default today).',{id:'s',date:'s',done:'b'},'complete',['id']],
+ ['complete_task','Mark a task done (or not done with done=false). For daily tasks pass the date being completed (default today). For tasks with levels this completes the next level, or set level = how many levels are now done.',{level:'n',id:'s',date:'s',done:'b'},'complete',['id']],
  ['postpone_task','Postpone a one-day task to a new date (to) or by a number of days.',{id:'s',to:'s',days:'n'},'postpone',['id']],
  ['delete_task','Delete a task by id. Only do this if the user clearly asked.',{id:'s'},'delete',['id']],
  ['get_note','Read the note written for a day (default today).',{date:'s'},'get_note'],
@@ -570,7 +586,7 @@ function aiExportText(){
   const td=today(),ts=T().map(t=>tv(t,td)),notes=Object.values(S.notes).filter(n=>n.text&&n.id>=addDays(td,-7)&&n.id<=addDays(td,7)).map(n=>({date:n.id,text:n.text}));
   return `You are helping me manage my personal tasks. Today is ${pd(td).toLocaleDateString('en',{weekday:'long'})} ${td}.
 My current tasks (JSON) are below. Answer my request. If I ask you to change anything, end your reply with ONE json code block holding an array of actions that I will paste back into my app. Use ONLY these actions:
-{"op":"add","title":"…","date":"YYYY-MM-DD","time":"HH:MM","repeat":"daily","list":"list name","description":"…"}  (date, time, repeat, list, description optional)
+{"op":"add","title":"…","date":"YYYY-MM-DD","time":"HH:MM","repeat":"daily","list":"list name","description":"…"}  (date, time, repeat, list, description optional; "levels":["step 1","step 2"] makes a task finished level by level, and "complete" then advances one level)
 {"op":"update","id":"…","title":"…","date":"YYYY-MM-DD","time":"HH:MM","description":"…"}  (only the fields to change; "" clears date or time)
 {"op":"complete","id":"…","date":"YYYY-MM-DD","done":true}
 {"op":"postpone","id":"…","to":"YYYY-MM-DD"}
@@ -634,9 +650,12 @@ function detailHtml(t){
    <div><label>Description / details</label><textarea id="d-desc" rows="4" placeholder="Add details">${esc(t.desc)}</textarea></div>
    <div><label>${t.repeat==='daily'?'Starts on':'Date'}</label><div style="display:flex;gap:6px"><input type="date" id="d-due" value="${(t.repeat==='daily'?t.start:t.due)||''}">${t.repeat==='daily'?'':'<button data-a="clearDue">Clear</button>'}</div>
     <div style="display:flex;gap:6px;margin-top:8px"><div style="flex:1"><label>Time (optional)</label><input type="time" id="d-time" value="${t.time||''}"></div>
-     <div style="flex:1"><label>Repeat</label><select id="d-rep"><option value="none" ${t.repeat!=='daily'?'selected':''}>One day only</option><option value="daily" ${t.repeat==='daily'?'selected':''}>Every day</option></select></div></div>
+     <div style="flex:1"><label>Repeat</label><select id="d-rep"><option value="none" ${t.repeat!=='daily'&&!hasLv(t)?'selected':''}>One day only</option><option value="daily" ${t.repeat==='daily'?'selected':''}>Every day</option><option value="levels" ${hasLv(t)?'selected':''}>Levels (steps)</option></select></div></div>
     ${t.repeat==='daily'?'<div class="sm" style="margin-top:6px">🔁 Repeats every day. Complete it separately each day.</div>':'<div class="btns" style="margin-top:8px"><button data-a="postpone">⏭ Postpone…</button><button data-a="ppday">+1 day</button><button data-a="pptom">Tomorrow</button></div>'}
     ${t.postponed&&t.postponed.length?`<div class="sm" style="margin-top:6px">Postponed ${t.postponed.length}×: ${t.postponed.map(p=>(p.from?fmt(p.from):'—')+' → '+fmt(p.to)).join(', ')}</div>`:''}</div>
+   ${hasLv(t)?`<div><label>Levels – ${lvDone(t)} of ${t.levels.length} done</label>${lvBar(t)}
+    ${t.levels.map((l,i)=>`<div class="item"><button class="chk ${l.done?'on':''}" data-a="lv" data-i="${i}" aria-label="Level ${i+1}">${l.done?'✓':''}</button><input class="lvname" data-i="${i}" value="${esc(l.name)}"><button data-a="rmlv" data-i="${i}">✕</button></div>`).join('')}
+    <form data-a="addlv" style="display:flex;gap:6px;margin-top:6px"><input placeholder="＋ Add a level" autocomplete="off"><button style="border:1px solid var(--l)">Add</button></form></div>`:''}
    <div><label>Links</label>${(t.links||[]).map((k,i)=>`<div class="item"><a href="${esc(k.url)}" target="_blank" rel="noopener">🔗 ${esc(k.url)}</a><button data-a="rmlink" data-i="${i}">✕</button></div>`).join('')}
     <form data-a="addlink" style="display:flex;gap:6px;margin-top:6px"><input id="linkin" placeholder="Paste a link (https://…)"><button style="border:1px solid var(--l)">Add</button></form></div>
    <div><label>Files</label>${(t.files||[]).map((f,i)=>`<div class="item"><a href="#" data-a="openfile" data-fid="${f.id}" data-fname="${esc(f.name)}">📎 ${esc(f.name)}</a><span class="sm">${f.size>1e6?(f.size/1e6).toFixed(1)+' MB':Math.ceil(f.size/1e3)+' KB'}</span><button data-a="rmfile" data-i="${i}">✕</button></div>`).join('')}
@@ -665,9 +684,12 @@ document.addEventListener('click',e=>{
   const a=el.dataset.a,id=el.closest('[data-id]')?.dataset.id||openId,t=id&&S.tasks[id];
   if(a==='closeSheet'){if(e.target.id==='sheet')closeSheet();return}
   if(a==='toggle'){
-    if(t.repeat==='daily'){const d=el.dataset.d||today();t.doneDates=t.doneDates||{};if(t.doneDates[d])delete t.doneDates[d];else t.doneDates[d]=Date.now()}
+    if(hasLv(t)){const n=lvDone(t);setLevels(t,n<t.levels.length?n+1:n-1)}
+    else if(t.repeat==='daily'){const d=el.dataset.d||today();t.doneDates=t.doneDates||{};if(t.doneDates[d])delete t.doneDates[d];else t.doneDates[d]=Date.now()}
     else{t.done=!t.done;t.doneAt=t.done?Date.now():null}
     touch('tasks',t)}
+  else if(a==='lv'){const i=+el.dataset.i;setLevels(t,t.levels[i].done?i:i+1);touch('tasks',t)}
+  else if(a==='rmlv'){t.levels.splice(+el.dataset.i,1);if(!t.levels.length)delete t.levels;else syncLv(t);touch('tasks',t)}
   else if(a==='range'){statRange=+el.dataset.n;localStorage.statRange=statRange}
   else if(a==='star'){t.starred=!t.starred;touch('tasks',t)}
   else if(a==='open'){openId=id}
@@ -718,19 +740,23 @@ document.addEventListener('submit',e=>{
   if(a==='add'||a==='addday'){
     const e=f.elements,dt=e.date.value,tm=e.time.value||null;
     const x=e.rep.value==='daily'?{repeat:'daily',start:dt||today(),due:null,time:tm}:{due:dt||null,time:tm};
+    if(e.rep.value==='levels')x.levels=parseLevels(e.levels.value);
     if(a==='addday')x.list='default';
     addTask(e.title.value,x);render(true);$(a==='add'?'#addin':'#addday')?.focus();return}
   if(a==='addlink'&&v.trim()){let u=v.trim();if(!/^[a-z]+:\/\//i.test(u))u='https://'+u;t.links=(t.links||[]).concat([{url:u}]);touch('tasks',t);render(true);$('#linkin')?.focus()}
+  if(a==='addlv'&&v.trim()){t.levels.push({name:v.trim(),done:false,doneAt:null});syncLv(t);touch('tasks',t);render(true)}
   if(a==='addsub'&&v.trim()){addTask(v,{parent:t.id,list:t.list,due:t.due});render(true);$('#subin')?.focus()}
 });
 document.addEventListener('input',e=>{
   const t=openId&&S.tasks[openId],id=e.target.id;
-  if(id==='d-title'&&t){t.title=e.target.value;touch('tasks',t);pending=true}
+  if(e.target.classList.contains('lvname')&&t){t.levels[+e.target.dataset.i].name=e.target.value;touch('tasks',t);pending=true}
+  else if(id==='d-title'&&t){t.title=e.target.value;touch('tasks',t);pending=true}
   else if(id==='d-desc'&&t){t.desc=e.target.value;touch('tasks',t);pending=true}
   else if(id==='note'){const d=e.target.dataset.date;touch('notes',{id:d,text:e.target.value});pending=true}
 });
 document.addEventListener('change',async e=>{
   const t=openId&&S.tasks[openId],id=e.target.id;
+  if(e.target.name==='rep'&&e.target.form){e.target.form.elements.levels.style.display=e.target.value==='levels'?'':'none';return}
   if(id==='rem-on'){localStorage.remOn=e.target.checked?'1':'0';if(e.target.checked)await ensurePerm(true);syncReminders();return}
   if(id==='rem-lead'){localStorage.remLead=e.target.value;syncReminders();return}
   if(id==='prov'){const P=PROVS[e.target.value];$('#basebox').style.display=e.target.value==='claude'?'none':'';$('#abase').value=P.base||'';$('#amodel').value=P.model||'';$('#provnote').textContent=P.note||'';return}
@@ -744,6 +770,8 @@ document.addEventListener('change',async e=>{
   if(id==='d-due'&&t){const v=e.target.value||null;if(t.repeat==='daily')t.start=v||today();else t.due=v;touch('tasks',t);render(true)}
   else if(id==='d-time'&&t){t.time=e.target.value||null;touch('tasks',t);render(true)}
   else if(id==='d-rep'&&t){
+    if(hasLv(t)&&e.target.value!=='levels'){if(lvDone(t)&&!confirm('Remove the levels and their progress from this task?')){render(true);return}delete t.levels}
+    if(e.target.value==='levels'&&!hasLv(t)){if(t.repeat==='daily'){t.repeat='none';t.due=t.start||today()}t.levels=parseLevels('3');syncLv(t)}
     if(e.target.value==='daily'&&t.repeat!=='daily'){t.repeat='daily';t.start=t.due||today();t.due=null;t.doneDates=t.doneDates||{}}
     else if(e.target.value==='none'&&t.repeat==='daily'){t.repeat='none';t.due=t.start||today()}
     touch('tasks',t);render(true)}
